@@ -25,7 +25,7 @@ from src.state_manager import state_manager
 from src.task_runtime import TaskStopped, bind_run_context, check_stopped, create_run_context
 from src.utils import get_channels_info
 from src.video_publishing import (
-    COPYRIGHT_LABELS, PUBLISHING_SCAN_SCHEMA_VERSION, REFERENCE_SELECTION_VERSION, copyright_category, first_song,
+    COPYRIGHT_LABELS, PUBLISHING_SCAN_SCHEMA_VERSION, REFERENCE_SELECTION_VERSION, copyright_category, copyright_unrecognized, first_song,
     VIDEO_SCOPE_LABELS, VIDEO_TYPE_LABELS, has_schedule_info, plan_daily, positive_seconds,
     publishing_row_disabled_reason, publishing_row_matches, publishing_row_selectable,
     publishing_video_type, schedule_timestamp, studio_schedule_result, thumbnail_file_stem,
@@ -89,7 +89,7 @@ class VideoPublishingController:
                 row["selected"] = False
         self.message = saved.get("message", "Chọn kênh, quét trạng thái rồi tìm video tham chiếu.")
         if any(row.get("classification_version") != PUBLISHING_SCAN_SCHEMA_VERSION for row in self.rows):
-            self.message = "Danh sách cũ chưa được kiểm tra bằng cách nhận diện bản nháp mới. Quét lại một lần để cập nhật đúng loại video."
+            self.message = "Danh sách cũ được quét bằng cách nhận diện cũ (bản nháp, bản quyền). Quét lại một lần để cập nhật đúng trạng thái."
         self.session_text = ""
         self.image_session = None
         self.session_busy = False
@@ -542,6 +542,9 @@ class VideoPublishingController:
                     excluded_audio_count += 1
                     continue
                 category = copyright_category(video)
+                copyright_raw = copyright_unrecognized(video) if category == "unknown" else ""
+                if copyright_raw:
+                    logger.info("Unrecognized copyright state: channel={} video={} raw={}", channel_id, video.id, copyright_raw)
                 kind = publishing_video_type(video)
                 row = {"video_id": video.id, "channel_id": channel_id, "old_title": video.title,
                        "old_description": video.description, "song": first_song(video.title, video.description),
@@ -549,6 +552,8 @@ class VideoPublishingController:
                        "copyright": category, "copyright_label": COPYRIGHT_LABELS[category],
                        "classification_version": PUBLISHING_SCAN_SCHEMA_VERSION, "draft_status": copy.deepcopy(video.draft_status),
                        "visibility_type": kind, "visibility_label": VIDEO_TYPE_LABELS[kind], "selected": False, "status": "scanned"}
+                if copyright_raw:
+                    row["copyright_raw"] = copyright_raw
                 if audio_result is not None:
                     row["audio_status"] = audio_result.status
                 if stamp := schedule_timestamp(video):

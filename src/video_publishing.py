@@ -23,7 +23,7 @@ VIDEO_TYPE_LABELS = {
 }
 VIDEO_SCOPE_LABELS = {"all": "Tất cả loại video", "unpublished": "Chưa công khai (nháp / riêng tư / không công khai)", **VIDEO_TYPE_LABELS}
 SELECTABLE_COPYRIGHT_TYPES = {"clear", "limited", "partial", "blocked"}
-PUBLISHING_SCAN_SCHEMA_VERSION = 2
+PUBLISHING_SCAN_SCHEMA_VERSION = 3
 
 
 def studio_schedule_result(video):
@@ -122,6 +122,9 @@ def publishing_row_disabled_reason(row) -> str:
         return "Video đã có lịch đăng; giữ lịch hiện tại."
     if kind == "unknown":
         return "Chưa đọc được loại video; quét lại trước khi chọn."
+    if row.get("copyright") == "unknown" and row.get("copyright_raw"):
+        return ("Chưa xác định bản quyền: YouTube trả về trạng thái chưa có trong tool: "
+                + str(row["copyright_raw"]) + ". Quét lại hoặc gửi giá trị này để bổ sung.")
     if row.get("copyright") not in SELECTABLE_COPYRIGHT_TYPES:
         return COPYRIGHT_LABELS.get(row.get("copyright"), "Chưa xác định bản quyền") + "; quét lại để kiểm tra."
     return ""
@@ -196,42 +199,109 @@ def _leaves(value, path=""):
         yield path, str(value).upper()
 
 
-def copyright_category(video) -> str:
-    """A finished check is not evidence that a video is claim-free."""
+_NEGATIVE_MARKERS = ("NOT_BLOCKED", "NO_BLOCK", "NO_CLAIM", "NO_RESTRICTION", "NO_ISSUE", "UNBLOCKED")
+# Any of these inside one Studio restriction entry means it is about copyright.
+_COPYRIGHT_HINTS = ("COPYRIGHT", "CLAIM", "CONTENT_ID", "CONTENTID", "MONETIZ", "REVENUE", "THIRD_PARTY",
+                    "RIGHTS_HOLDER", "RIGHTSHOLDER", "BẢN QUYỀN", "HẠN CHẾ THU NHẬP", "QUYỀN SỞ HỮU")
+# Whole-word tokens of restrictions unrelated to copyright (age, kids, ads...).
+_OTHER_RESTRICTION_TOKENS = {"AGE", "KIDS", "MFK", "COMMUNITY", "GUIDELINE", "GUIDELINES", "SUITABILITY",
+                             "ADVERTISER", "INAPPROPRIATE", "TRADEMARK", "DEFAMATION", "LEGAL", "AUDIENCE",
+                             "SELF", "CERTIFICATION", "PRIVACY", "SPAM", "ELIGIBILITY"}
+_ISSUE_MARKERS = ("HAS_ISSUE", "ISSUES_FOUND", "ISSUE_FOUND", "WITH_ISSUE", "HAS_CLAIM", "CLAIM_FOUND")
+
+
+def _restriction_entries(details) -> list | None:
+    """Studio's restriction rows; None when YouTube did not return the field."""
+    if "allRestrictions" not in details:
+        return None
+    value = details.get("allRestrictions")
+    if isinstance(value, dict):
+        value = value.get("restrictions", [])
+    if value in (None, "", {}):
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def _entry_kind(entry) -> str:
+    """'copyright', 'other', 'negative' or 'unrecognized' for one restriction row."""
+    texts = [(path + " " + value).upper() for path, value in _leaves(entry)]
+    hinted = [text for text in texts if any(hint in text for hint in _COPYRIGHT_HINTS)]
+    if hinted:
+        if all(any(marker in text for marker in _NEGATIVE_MARKERS) for text in hinted):
+            return "negative"
+        return "copyright"
+    tokens = {token for text in texts for token in re.split(r"[^A-Z0-9]+", text) if token}
+    return "other" if tokens & _OTHER_RESTRICTION_TOKENS else "unrecognized"
+
+
+def _short_json(value, limit=200) -> str:
+    try:
+        text = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError):
+        text = str(value)
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _classify_copyright(video) -> tuple[str, str]:
+    """Return (category, raw value YouTube sent that this code does not know)."""
     details = getattr(video, "restriction_details", {}) or {}
     leaves = list(_leaves(details))
     status = str(getattr(video, "copyright_check_status", "") or copyright_check_status(details)).upper()
     values = [value for _, value in leaves] + [status]
     # Explicit negative values must not be mistaken for blocking/claims.
-    active = [value for value in values if not any(marker in value for marker in
-              ("NOT_BLOCKED", "NO_BLOCK", "NO_CLAIM", "NO_RESTRICTION", "NO_ISSUE", "UNBLOCKED"))]
+    active = [value for value in values if not any(marker in value for marker in _NEGATIVE_MARKERS)]
     if any("BLOCKED_WORLDWIDE" in value or "BLOCKED_GLOBALLY" in value for value in active):
-        return "blocked"
+        return "blocked", ""
     if any(value == "TRUE" and path.endswith((".isblockedworldwide", ".isblockedglobally")) for path, value in leaves):
-        return "blocked"
+        return "blocked", ""
     if any(any(marker in value for marker in ("PARTIALLY_BLOCKED", "PARTIAL_BLOCK", "BLOCKED_IN_SOME", "BLOCK_SOME", "BLOCKED_IN_SOME_TERRITORIES", "BỊ CHẶN MỘT PHẦN")) for value in active):
-        return "partial"
+        return "partial", ""
     if any(value.endswith(("_BLOCKED", "_BLOCK", "BLOCKED_WORLDWIDE")) or value in {"BLOCKED", "BLOCK", "BỊ CHẶN"} for value in active):
-        return "blocked"
-    if any(any(marker in value for marker in ("LIMITED_MONETIZATION", "MONETIZATION_LIMITED", "COPYRIGHT_CLAIM", "HAS_CLAIM", "CLAIMED", "HẠN CHẾ THU NHẬP")) for value in active):
-        return "limited"
+        return "blocked", ""
+    if any(any(marker in value for marker in ("LIMITED_MONETIZATION", "MONETIZATION_LIMITED", "COPYRIGHT_CLAIM", "HAS_CLAIM", "CLAIMED", "HẠN CHẾ THU NHẬP", *_ISSUE_MARKERS)) for value in active):
+        return "limited", ""
     # Structured claims with IDs are positive evidence even without a label.
     if any("claim" in path and path.endswith((".claimid", ".claim_id")) and value for path, value in leaves):
-        return "limited"
+        return "limited", ""
     if any(value == "TRUE" and path.endswith((".hasclaims", ".hascopyrightclaims", ".hascopyrightclaim", ".hascopyright", ".iscopyrightclaimed")) for path, value in leaves):
-        return "limited"
-    if any(any(marker in value for marker in ("IN_PROGRESS", "PENDING", "CHECKING", "NOT_STARTED")) for value in active):
-        return "checking"
+        return "limited", ""
+    entries = _restriction_entries(details)
+    kinds = [(_entry_kind(entry), entry) for entry in entries or []]
+    # Studio's "Có thể bị hạn chế thu nhập" row is a copyright restriction
+    # entry (e.g. RESTRICTION_TYPE_COPYRIGHT) not covered by the labels above.
+    if any(kind == "copyright" for kind, _ in kinds):
+        return "limited", ""
+    if (any(any(marker in value for marker in ("IN_PROGRESS", "PENDING", "CHECKING", "NOT_STARTED")) for value in active)
+            or status.endswith("_STARTED")):
+        return "checking", ""
     # Ignore unrelated NONE values (e.g. statusDetails.ageRestriction).
     copyright_values = [value for path, value in leaves if "copyright" in path or "claim" in path] + [status]
     if any(any(marker in value for marker in ("NO_ISSUE", "NO_CLAIM", "NO_RESTRICTION", "CHECK_PASSED", "CHECK_SUCCESS", "CHECK_OK")) or value == "CLEAR" for value in copyright_values):
-        return "clear"
+        return "clear", ""
     if any(value == "FALSE" and path.endswith((".hasclaims", ".hascopyrightclaims", ".hascopyrightclaim", ".hascopyright")) for path, value in leaves):
-        return "clear"
-    restrictions = details.get("allRestrictions")
-    if isinstance(restrictions, dict) and restrictions.get("restrictions") == [] and "COMPLETE" in status:
-        return "clear"
-    return "unknown"
+        return "clear", ""
+    unrecognized = [entry for kind, entry in kinds if kind == "unrecognized"]
+    if unrecognized:
+        return "unknown", _short_json(unrecognized)
+    # Finished check and Studio's restriction list holds nothing about
+    # copyright (empty, or only age/kids/ads rows): no copyright problem.
+    if entries is not None and "COMPLETE" in status:
+        return "clear", ""
+    if entries is None and "COMPLETE" in status:
+        return "unknown", status + " (YouTube không trả về danh sách hạn chế)"
+    if status:
+        return "unknown", status
+    return "unknown", "YouTube chưa trả về kết quả kiểm tra bản quyền"
+
+
+def copyright_category(video) -> str:
+    """A finished check alone is not evidence that a video is claim-free."""
+    return _classify_copyright(video)[0]
+
+
+def copyright_unrecognized(video) -> str:
+    """The raw value that made a video 'unknown', for the row detail and logs."""
+    return _classify_copyright(video)[1]
 
 
 def first_song(title: str, description: str) -> str:

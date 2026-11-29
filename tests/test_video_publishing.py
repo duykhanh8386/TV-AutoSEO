@@ -132,6 +132,36 @@ class VideoTypeSelectionTests(unittest.TestCase):
     def test_checking_overrides_stale_no_claims(self):
         self.assertEqual(copyright_category(video(copyright_check_status="CHECK_STATUS_PENDING", restriction_details={"copyrightSummary": {"hasClaims": False}})), "checking")
 
+    def test_copyright_restriction_entry_is_limited(self):
+        completed = "UPLOAD_CHECKS_DATA_COPYRIGHT_STATUS_COMPLETED"
+        for entry in ({"type": "RESTRICTION_TYPE_COPYRIGHT"},
+                      {"type": "RESTRICTION_TYPE_MONETIZATION", "reason": "RESTRICTION_REASON_THIRD_PARTY_CONTENT"},
+                      {"reason": "CONTENT_ID_MATCH"}):
+            item = video(copyright_check_status=completed, restriction_details={"allRestrictions": {"restrictions": [entry]}})
+            self.assertEqual(copyright_category(item), "limited", entry)
+
+    def test_non_copyright_restrictions_do_not_hide_clear_status(self):
+        completed = "UPLOAD_CHECKS_DATA_COPYRIGHT_STATUS_COMPLETED"
+        for details in ({"allRestrictions": {"restrictions": [{"type": "RESTRICTION_TYPE_AGE"}]}},
+                        {"allRestrictions": {"restrictions": [{"type": "RESTRICTION_TYPE_MADE_FOR_KIDS"}]}},
+                        {"allRestrictions": {}}):
+            self.assertEqual(copyright_category(video(copyright_check_status=completed, restriction_details=details)), "clear", details)
+
+    def test_started_check_is_checking(self):
+        item = video(copyright_check_status="UPLOAD_CHECKS_DATA_COPYRIGHT_STATUS_STARTED", restriction_details={"allRestrictions": {}})
+        self.assertEqual(copyright_category(item), "checking")
+
+    def test_only_unrecognized_values_are_unknown_and_reported(self):
+        from src.video_publishing import copyright_unrecognized, publishing_row_disabled_reason
+        details = {"allRestrictions": {"restrictions": [{"type": "RESTRICTION_TYPE_SOMETHING_NEW"}]}}
+        item = video(copyright_check_status="UPLOAD_CHECKS_DATA_COPYRIGHT_STATUS_COMPLETED", restriction_details=details)
+        self.assertEqual(copyright_category(item), "unknown")
+        raw = copyright_unrecognized(item)
+        self.assertIn("RESTRICTION_TYPE_SOMETHING_NEW", raw)
+        reason = publishing_row_disabled_reason(row(visibility_type="draft", copyright="unknown", copyright_raw=raw))
+        self.assertIn("RESTRICTION_TYPE_SOMETHING_NEW", reason)
+        self.assertIn("COPYRIGHT_STATUS_WEIRD", copyright_unrecognized(video(copyright_check_status="COPYRIGHT_STATUS_WEIRD")))
+
     def test_global_block_overrides_partial_block(self):
         details = {"copyrightSummary": {"policy": "PARTIALLY_BLOCKED", "isBlockedWorldwide": True}}
         self.assertEqual(copyright_category(video(restriction_details=details)), "blocked")
