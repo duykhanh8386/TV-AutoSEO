@@ -389,7 +389,7 @@ def create_video_publishing_page():
                 fields["channel_filter"] = ui.select(
                     {"all": "Tất cả kênh đã quét (0)"},
                     label="Lọc theo kênh đã quét",
-                    value=settings.get("channel_filter", "all"),
+                    value="all",  # always init with valid option; real value restored after refresh_accounts
                     on_change=lambda e: change("channel_filter", e.value or "all"),
                 ).props("outlined").classes("w-80 max-w-full")
                 fields["scope"] = ui.select(VIDEO_SCOPE_LABELS, label="Lọc loại video đã quét", value=settings["scope"],
