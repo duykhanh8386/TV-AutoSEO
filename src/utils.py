@@ -548,8 +548,12 @@ def mux_audio_into_video(video_file: str, audio_file: str, video_out: str, durat
         def _compress_command(*, qsv: bool) -> list[str]:
             command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-stats", "-y", "-i", video_file]
             if use_overlay:
-                command += ["-loop", "1", "-i", normalize_path(overlay_png)]
-                command += ["-filter_complex", "[1:v][0:v]scale2ref[ovl][base];[base][ovl]overlay=0:0[outv]", "-map", "[outv]", "-shortest"]
+                command += ["-i", normalize_path(overlay_png)]
+                command += [
+                    "-filter_complex",
+                    "[1:v:0][0:v:0]scale2ref[ovl][base];[base][ovl]overlay=0:0:eof_action=repeat[outv]",
+                    "-map", "[outv]",
+                ]
             if qsv:
                 command += [
                     "-an", "-c:v", "h264_qsv", "-preset", "veryfast",

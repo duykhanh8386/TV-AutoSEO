@@ -257,6 +257,31 @@ class PublishingPageSelectionTests(unittest.TestCase):
         self.assertEqual([r["video_id"] for r in table.rows], ["v0000000001", "v0000000002", "v0000000003"])
         self.assertEqual([r["video_id"] for r in table.selected], ["v0000000001"])
 
+    def test_page_initializes_cleanly_when_saved_channel_filter_is_a_channel_id(self):
+        ch1 = "UC" + "a" * 22
+        ch2 = "UC" + "b" * 22
+        client = Client(page("/test-publishing-saved-channel-filter"), request=None)
+        self.addCleanup(client.delete)
+        controller = VideoPublishingController(storage=MemoryState())
+        controller.settings["channel_filter"] = ch1
+        controller.rows = [
+            row(1, kind="private", copyright="clear", channel_id=ch1),
+            row(2, kind="private", copyright="clear", channel_id=ch2),
+        ]
+        channels = [
+            SimpleNamespace(id=ch1, name="Kênh 1", img_src=""),
+            SimpleNamespace(id=ch2, name="Kênh 2", img_src=""),
+        ]
+        with patch.object(publishing_page, "get_video_publishing_controller", return_value=controller), \
+                patch.object(publishing_page, "get_channels_info", return_value=channels), \
+                patch.object(publishing_page.ui, "timer"), client:
+            publishing_page.create_video_publishing_page()
+
+        table = next(el for el in client.elements.values() if isinstance(el, ui.table))
+        channel_select = next(el for el in client.elements.values() if isinstance(el, ui.select) and el.label == "Lọc theo kênh đã quét")
+        self.assertEqual(channel_select.value, ch1)
+        self.assertEqual([r["video_id"] for r in table.rows], ["v0000000001"])
+
 
 if __name__ == "__main__":
     unittest.main()
