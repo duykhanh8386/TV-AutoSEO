@@ -25,8 +25,14 @@ from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
 from src.channel_store import channel_store
-from src.cookie_utils import normalize_cookies_for_storage
-from src.utils import create_driver, get_request_payload_from_performance_log
+from src.cookie_utils import capture_driver_cookies_for_storage, normalize_cookies_for_storage
+from src.module.base import IModule
+from src.utils import (
+    create_driver,
+    extract_session_token_from_studio_context,
+    get_request_payload_from_performance_log,
+    get_session_token_from_performance_log,
+)
 from src.task_runtime import TaskStopped, current_run_context, unregister_driver
 from src.youtube_auth import generate_sapisidhash
 
@@ -1677,9 +1683,28 @@ class ChannelFetcher:
                 exception_type=type(exc).__name__,
             ) from exc
 
+        session_token = extract_session_token_from_studio_context(
+            studio_context, expected_channel_id=id
+        )
+        if not session_token and callable(getattr(self.driver, "get_log", None)):
+            try:
+                session_token = get_session_token_from_performance_log(
+                    self.driver, id, timeout=2.5
+                )
+            except TaskStopped:
+                raise
+            except Exception as exc:
+                logger.debug(
+                    "Could not capture live Studio session token for {}: {}",
+                    id,
+                    exc,
+                )
+                session_token = ""
+        session_token_updated_at = int(time.time()) if session_token else 0
+
         # Analytics can rotate the cookies used by its attestation request.
         # Store the cookies from the same browser session as the captured proof.
-        cookies = normalize_cookies_for_storage(self.driver.get_cookies())
+        cookies = capture_driver_cookies_for_storage(self.driver)
         sapisidhash = generate_sapisidhash(cookies)
         url = f"https://studio.youtube.com/channel/{id}"
         cookie_string = "; ".join(
@@ -1729,8 +1754,11 @@ class ChannelFetcher:
                 "cookies": cookies,
                 "owner_email": self._owner_email,
                 "studio_context": studio_context,
+                "session_token": session_token,
+                "session_token_updated_at": session_token_updated_at,
             }
         )
+        IModule.invalidate_session_token_cache(id, clear_persisted=False)
         return dict(id=id, name=name, img_src=img_src, cookies=cookies)
 
     @staticmethod

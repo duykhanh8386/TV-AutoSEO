@@ -148,18 +148,18 @@ def thumbnail_file_stem(title, video_id):
     return text + " [" + video_id + "]"
 
 
-_SOURCE_ID_SUFFIX = re.compile(r"\[([A-Za-z0-9_-]{11})\]\s*(?:\.(?:mp4|m4v|mkv|mov|webm))?\s*$", re.I)
+_SOURCE_ID_SUFFIX = re.compile(r"\[([A-Za-z0-9_-]{11})\]\s*(?:\.(?:mp4|m4v|mkv|mov|webm|mp3|wav|m4a|flac|aac|ogg|opus))?\s*$", re.I)
 
 
 def reference_video_id(title: str) -> str:
-    """Recognize a downloader's [YouTube ID] suffix, with or without .mp4."""
+    """Recognize a downloader's [YouTube ID] suffix, with or without .mp4/.mp3."""
     match = _SOURCE_ID_SUFFIX.search(str(title or "").strip())
     return match[1] if match else ""
 
 
 def reference_search_query(query: str) -> str:
     text = _SOURCE_ID_SUFFIX.sub("", str(query or "").strip()).strip()
-    return re.sub(r"\.(?:mp4|m4v|mkv|mov|webm)\s*$", "", text, flags=re.I).strip()
+    return re.sub(r"\.(?:mp4|m4v|mkv|mov|webm|mp3|wav|m4a|flac|aac|ogg|opus)\s*$", "", text, flags=re.I).strip()
 
 
 def positive_seconds(value) -> float | None:
